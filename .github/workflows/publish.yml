@@ -1,0 +1,40 @@
+name: Publish to PyPI
+
+# Triggers on any git tag matching v* (e.g. v0.1.0, v1.2.3).
+# Uses PyPI Trusted Publishers (OIDC) — no API token stored anywhere.
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The OIDC id-token permission is required for trusted publishing.
+    permissions:
+      id-token: write
+      contents: read
+    environment:
+      name: pypi
+      url: https://pypi.org/project/prompt-defense-audit/
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install build tooling
+        run: python -m pip install --upgrade build
+
+      - name: Build sdist + wheel
+        run: python -m build
+
+      - name: Verify built artifacts
+        run: |
+          ls -la dist/
+          python -m pip install dist/*.whl
+          python -c "from prompt_defense_audit import scan_output; r = scan_output('<script>x</script>'); assert not r.safe, 'smoke test failed'; print('smoke test ok')"
+
+      - name: Publish to PyPI via trusted publisher (OIDC)
+        uses: pypa/gh-action-pypi-publish@release/v1

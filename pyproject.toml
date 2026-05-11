@@ -48,7 +48,7 @@ dev = [
 [project.urls]
 Homepage = "https://github.com/ppcvote/prompt-defense-audit-py"
 Repository = "https://github.com/ppcvote/prompt-defense-audit-py"
-"Reference Implementation (TypeScript)" = "https://github.com/ppcvote/prompt-defense-audit"
+"TypeScript Reference" = "https://github.com/ppcvote/prompt-defense-audit"
 Issues = "https://github.com/ppcvote/prompt-defense-audit-py/issues"
 
 [tool.hatch.build.targets.wheel]

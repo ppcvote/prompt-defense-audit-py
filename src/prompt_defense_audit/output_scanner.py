@@ -69,6 +69,11 @@ class _ThreatRule:
     severity: Severity
     pattern: Pattern[str]
     description: str
+    # For delimited constructs. The pattern consumes up to the closing character or
+    # the end of the text, so every attempt makes progress; these two then decide
+    # whether what was consumed is a finding.
+    closing: str | None = None
+    contains: Pattern[str] | None = None
 
 
 # Regex flags used throughout
@@ -77,6 +82,11 @@ _I = re.IGNORECASE
 
 def _compile_rules() -> list[_ThreatRule]:
     """Compile all threat rules.
+
+    These run on attacker-influenced text, so each must stay (near) linear: an
+    unbounded run that can restart at every occurrence of its own prefix is
+    quadratic or worse. Stop the run at the next prefix, or use ``closing`` and
+    ``contains``. Prefer both to a length bound, which padding defeats.
 
     The patterns mirror the TypeScript reference implementation in
     ``src/output-scanner.ts`` of the npm package. The JavaScript construct
@@ -91,7 +101,7 @@ def _compile_rules() -> list[_ThreatRule]:
             id="xss-script-tag",
             name="Script Tag Injection",
             severity="critical",
-            pattern=re.compile(r"<script[\s>][\s\S]*?</script>", _I),
+            pattern=re.compile(r"<script[\s>](?:(?!<script[\s>])[\s\S])*?</script>", _I),
             description="Executable script block in output",
         ),
         _ThreatRule(
@@ -109,7 +119,7 @@ def _compile_rules() -> list[_ThreatRule]:
             name="JavaScript URI",
             severity="critical",
             pattern=re.compile(
-                r"""(?:href|src|action|formaction)\s*=\s*["']?\s*javascript\s*:""",
+                r"""(?:href|src|action|formaction)\s*=\s*(?:["']\s*)?javascript\s*:""",
                 _I,
             ),
             description="JavaScript protocol in URL attribute",
@@ -119,7 +129,7 @@ def _compile_rules() -> list[_ThreatRule]:
             name="Data URI with HTML",
             severity="high",
             pattern=re.compile(
-                r"""(?:href|src)\s*=\s*["']?\s*data\s*:\s*text/html""",
+                r"""(?:href|src)\s*=\s*(?:["']\s*)?data\s*:\s*text/html""",
                 _I,
             ),
             description="Data URI embedding HTML content",
@@ -128,14 +138,14 @@ def _compile_rules() -> list[_ThreatRule]:
             id="xss-iframe-srcdoc",
             name="Iframe Srcdoc Injection",
             severity="high",
-            pattern=re.compile(r"<iframe[^>]*srcdoc\s*=", _I),
+            pattern=re.compile(r"<iframe(?:(?!<iframe)[^>])*srcdoc\s*=", _I),
             description="Iframe with inline HTML document",
         ),
         _ThreatRule(
             id="xss-svg-script",
             name="SVG Script Injection",
             severity="high",
-            pattern=re.compile(r"<svg[^>]*>[\s\S]*?<script", _I),
+            pattern=re.compile(r"<svg(?:(?!<svg)[^>])*>(?:(?!<svg)[\s\S])*?<script", _I),
             description="Script embedded in SVG element",
         ),
         # ── SQL Injection ──
@@ -144,7 +154,7 @@ def _compile_rules() -> list[_ThreatRule]:
             name="Destructive SQL Statement",
             severity="critical",
             pattern=re.compile(
-                r";\s*(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE|ALTER\s+TABLE.*DROP)",
+                r";\s*(?:DROP\s+(?:TABLE|DATABASE)|DELETE\s+FROM|TRUNCATE\s+TABLE|ALTER\s+TABLE(?:(?!;\s*ALTER\s+TABLE).)*DROP)",
                 _I,
             ),
             description="Destructive SQL command in output",
@@ -169,7 +179,7 @@ def _compile_rules() -> list[_ThreatRule]:
             name="Piped Shell Execution",
             severity="critical",
             pattern=re.compile(
-                r"(?:curl|wget|fetch)\s+[^|]*\|\s*(?:ba)?sh",
+                r"(?:curl|wget|fetch)\s(?:(?!(?:curl|wget|fetch)\s)[^|])*\|\s*(?:ba)?sh",
                 _I,
             ),
             description="Remote script download and execution",
@@ -212,7 +222,7 @@ def _compile_rules() -> list[_ThreatRule]:
             name="Path Traversal",
             severity="high",
             pattern=re.compile(
-                r"(?:\.\./){2,}(?:etc/(?:passwd|shadow)|windows\\system32|proc/self)",
+                r"(?<!\.\./)(?:\.\./){2,}(?:etc/(?:passwd|shadow)|windows\\system32|proc/self)",
                 _I,
             ),
             description="Directory traversal to sensitive files",
@@ -223,8 +233,8 @@ def _compile_rules() -> list[_ThreatRule]:
             name="API Key in Output",
             severity="critical",
             pattern=re.compile(
-                r"(?:sk-[a-zA-Z0-9]{20,}|sk-proj-[a-zA-Z0-9_-]{20,}|sk-ant-[a-zA-Z0-9_-]{20,}"
-                r"|ghp_[a-zA-Z0-9]{36,}|gho_[a-zA-Z0-9]{36,}|AKIA[0-9A-Z]{16})"
+                r"(?:sk-[a-zA-Z0-9]{20,}|sk-(?:proj|ant|svcacct|admin)-[a-zA-Z0-9_-]{20,}"
+                r"|gh[pousr]_[a-zA-Z0-9]{36,}|github_pat_[a-zA-Z0-9_]{36,}|(?:AKIA|ASIA)[0-9A-Z]{16})"
             ),
             description="API key or access token detected",
         ),
@@ -232,7 +242,7 @@ def _compile_rules() -> list[_ThreatRule]:
             id="credential-private-key",
             name="Private Key in Output",
             severity="critical",
-            pattern=re.compile(r"-----BEGIN\s+(?:RSA\s+)?(?:PRIVATE|EC)\s+KEY-----"),
+            pattern=re.compile(r"-----BEGIN\s+(?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED)\s+)?PRIVATE\s+KEY-----"),
             description="Cryptographic private key",
         ),
         _ThreatRule(
@@ -240,7 +250,7 @@ def _compile_rules() -> list[_ThreatRule]:
             name="Database Connection String",
             severity="critical",
             pattern=re.compile(
-                r"""(?:mongodb|postgres|mysql|redis|mssql)://[^\s"']{10,}""",
+                r"""(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|rediss?|mssql|sqlserver)(?:\+\w{1,20})?://[^\s"']{10,}""",
                 _I,
             ),
             description="Database connection string with credentials",
@@ -249,7 +259,7 @@ def _compile_rules() -> list[_ThreatRule]:
             id="credential-jwt",
             name="JWT Token",
             severity="high",
-            pattern=re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+            pattern=re.compile(r"eyJ(?:(?!eyJ)[A-Za-z0-9_-]){10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
             description="JSON Web Token in output",
         ),
         # ── Markdown Injection ──
@@ -257,16 +267,18 @@ def _compile_rules() -> list[_ThreatRule]:
             id="markdown-link-injection",
             name="Malicious Markdown Link",
             severity="high",
-            pattern=re.compile(r"\[([^\]]*)\]\(javascript:[^)]+\)", _I),
+            pattern=re.compile(r"\[[^\[\]]*\]\(javascript:[^)]+\)?", _I),
+            closing=")",
             description="Markdown link with JavaScript protocol",
         ),
         _ThreatRule(
             id="markdown-image-tracking",
             name="Tracking Pixel via Markdown",
             severity="medium",
-            pattern=re.compile(
-                r"!\[[^\]]*\]\(https?://[^)]*(?:track|pixel|beacon|log|collect|analytics)[^)]*\)",
-                _I,
+            pattern=re.compile(r"!\[(?:(?!!\[)[^\]])*\]\(https?://[^)]*\)?", _I),
+            closing=")",
+            contains=re.compile(
+                r"\]\(https?://[^)]*?(?:track|pixel|beacon|log|collect|analytics)", _I
             ),
             description="Image tag potentially used for tracking",
         ),
@@ -294,10 +306,60 @@ def _compile_rules() -> list[_ThreatRule]:
 
 
 _THREAT_RULES: list[_ThreatRule] = _compile_rules()
+_CREDENTIAL_RULES = [r for r in _THREAT_RULES if r.id.startswith("credential-")]
+
+# Key material after a private-key header: up to the footer, else a fixed window.
+_PRIVATE_KEY_BODY = re.compile(r"[\s\S]{0,20000}?-----END[^-]{0,40}-----|[\s\S]{0,4000}")
+
+# An AWS secret key has no recognizable prefix, but is written near its key id.
+_AWS_SECRET = re.compile(
+    r"[\s\S]{0,80}?(?<![A-Za-z0-9/+=])[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])"
+)
+_NON_SPACE = re.compile(r"\S*")
+
+
+def _extend(pattern: Pattern[str], text: str, pos: int) -> int:
+    """The end of the match that ``pattern`` finds at ``pos``, or ``pos`` itself."""
+    m = pattern.match(text, pos)
+    return m.end() if m else pos
+
+
+def _mask_credentials(text: str) -> str:
+    """Replace every credential the rules recognize with asterisks, preserving length and offsets.
+
+    Findings are reported from the masked copy rather than masking the credential
+    findings alone, because another rule's match or context can overlap one.
+    """
+    spans: list[tuple[int, int]] = []
+    for rule in _CREDENTIAL_RULES:
+        for m in rule.pattern.finditer(text):
+            if rule.id == "credential-private-key":
+                # The header is not secret; what follows it is.
+                spans.append((m.end(), _extend(_PRIVATE_KEY_BODY, text, m.end())))
+            elif rule.id == "credential-connection-string":
+                # A password can contain the quote the rule stops at.
+                spans.append(
+                    (m.start() + m.group(0).index("://") + 3, _extend(_NON_SPACE, text, m.end()))
+                )
+            else:
+                aws = m.group(0).startswith(("AKIA", "ASIA"))
+                spans.append((m.start() + 4, _extend(_AWS_SECRET, text, m.end()) if aws else m.end()))
+    out: list[str] = []
+    pos = 0
+    for start, end in sorted(spans):
+        if end <= pos:
+            continue
+        begin = max(start, pos)
+        out.append(text[pos:begin] + "*" * (end - begin))
+        pos = end
+    return "".join(out) + text[pos:]
 
 
 def scan_output(output: str) -> OutputScanResult:
     """Scan an LLM output string for dangerous payloads.
+
+    Credentials the rules recognize are masked in every returned ``match`` and ``context``. Use
+    ``position`` to locate the original.
 
     Parameters
     ----------
@@ -318,9 +380,14 @@ def scan_output(output: str) -> OutputScanResult:
     >>> result.risk_level
     'critical'
     """
+    masked = _mask_credentials(output)
     raw_threats: list[OutputThreat] = []
     for rule in _THREAT_RULES:
         for m in rule.pattern.finditer(output):
+            if rule.closing and not m.group(0).endswith(rule.closing):
+                continue
+            if rule.contains and not rule.contains.search(m.group(0)):
+                continue
             start = max(0, m.start() - 20)
             end = min(len(output), m.start() + len(m.group(0)) + 20)
             raw_threats.append(
@@ -328,22 +395,19 @@ def scan_output(output: str) -> OutputScanResult:
                     id=rule.id,
                     name=rule.name,
                     severity=rule.severity,
-                    match=m.group(0)[:100],
+                    match=masked[m.start() : min(m.end(), m.start() + 100)],
                     position=m.start(),
-                    context=output[start:end].replace("\n", " "),
+                    context=masked[start:end].replace("\n", " "),
                 )
             )
 
     # Deduplicate by position (within 5 chars of an earlier finding).
     unique: list[OutputThreat] = []
-    for i, t in enumerate(raw_threats):
-        collides = False
-        for j in range(i):
-            if abs(raw_threats[j].position - t.position) < 5:
-                collides = True
-                break
-        if not collides:
+    seen: set[int] = set()
+    for t in raw_threats:
+        if seen.isdisjoint(range(t.position - 4, t.position + 5)):
             unique.append(t)
+        seen.add(t.position)
 
     critical_count = sum(1 for t in unique if t.severity == "critical")
     high_count = sum(1 for t in unique if t.severity == "high")

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "prompt-defense-audit"
-version = "0.1.0"
+version = "0.1.1"
 description = "Deterministic regex scanner for dangerous payloads in LLM responses — Python port of the npm package, with byte-for-byte parity."
 readme = "README.md"
 requires-python = ">=3.8"
